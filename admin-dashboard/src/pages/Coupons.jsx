@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import axios from '../utils/axios';
 import { Pause, Pencil, Play, Plus, Trash2, X } from 'lucide-react';
 import Toast from '../components/Toast';
+import { FESTIVAL_CODES, STANDING_CODES, WEEKDAY_CODES } from '../utils/builtInCoupons';
 
 const EMPTY_FORM = {
     code: '',
@@ -49,6 +50,148 @@ const formatValidity = ({ startDate, endDate }) => {
     if (startDate) return `From ${formatDate(startDate)}`;
     if (endDate) return `Until ${formatDate(endDate)}`;
     return 'No end date';
+};
+
+// Status of a built-in festival code today: inside a window, waiting for the next one, or out of dates
+const getFestivalStatus = (windows, today) => {
+    const current = windows.find(([start, end]) => start <= today && today <= end);
+    if (current) return { status: 'Active', window: current };
+    const next = windows.filter(([start]) => start > today).sort(([a], [b]) => a.localeCompare(b))[0];
+    if (next) return { status: 'Scheduled', window: next };
+    return { status: 'Needs dates', window: null };
+};
+
+const FESTIVAL_STATUS_STYLES = {
+    ...STATUS_STYLES,
+    'Needs dates': 'bg-red-500/10 text-red-300 border-red-500/20'
+};
+
+const AliasList = ({ aliases }) => (
+    aliases.length > 0 && <div className="text-xs text-slate-500 font-mono mt-0.5">also: {aliases.join(', ')}</div>
+);
+
+const BuiltInCoupons = () => {
+    const today = getIndiaToday();
+    const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
+    const festivals = FESTIVAL_CODES
+        .map(festival => ({ ...festival, ...getFestivalStatus(festival.windows, today) }))
+        .sort((a, b) => {
+            const order = { Active: 0, Scheduled: 1, 'Needs dates': 2 };
+            return order[a.status] - order[b.status] || (a.window?.[0] || '').localeCompare(b.window?.[0] || '');
+        });
+
+    const headCell = 'p-4 font-medium text-sm text-slate-400';
+
+    return (
+        <section className="space-y-4">
+            <div>
+                <h2 className="text-xl font-bold text-slate-100 mb-1">Built into the website</h2>
+                <p className="text-sm text-slate-400">These codes are part of the website's own code, so they are shown here read-only. Changing them needs a website update.</p>
+            </div>
+
+            <div className="glass-panel overflow-hidden">
+                <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                        <thead>
+                            <tr className="bg-slate-800/50 border-b border-slate-700/50">
+                                <th className={headCell}>Always on</th>
+                                <th className={headCell}>Discount</th>
+                                <th className={headCell}>Who can use it</th>
+                                <th className={headCell}>Status</th>
+                            </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800">
+                            {STANDING_CODES.map(offer => (
+                                <tr key={offer.code}>
+                                    <td className="p-4">
+                                        <div className="font-mono font-semibold text-slate-100">{offer.code}</div>
+                                        <div className="text-sm text-slate-500">{offer.name}</div>
+                                        <AliasList aliases={offer.aliases} />
+                                    </td>
+                                    <td className="p-4 text-sm text-slate-200">{offer.discount}</td>
+                                    <td className="p-4 text-sm text-slate-300">{offer.rule}</td>
+                                    <td className="p-4">
+                                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border whitespace-nowrap ${STATUS_STYLES.Active}`}>Active</span>
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div className="glass-panel overflow-hidden">
+                <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                        <thead>
+                            <tr className="bg-slate-800/50 border-b border-slate-700/50">
+                                <th className={headCell}>Weekday code</th>
+                                <th className={headCell}>Day</th>
+                                <th className={headCell}>Discount</th>
+                                <th className={headCell}>Status</th>
+                            </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800">
+                            {WEEKDAY_CODES.map((offer, index) => {
+                                const isToday = index === weekday;
+                                return (
+                                    <tr key={offer.day} className={isToday ? 'bg-emerald-500/5' : ''}>
+                                        <td className="p-4">
+                                            <div className="font-mono font-semibold text-slate-100">{offer.code}</div>
+                                            <AliasList aliases={offer.aliases} />
+                                        </td>
+                                        <td className="p-4 text-sm text-slate-300">{offer.day}</td>
+                                        <td className="p-4 text-sm text-slate-200">{offer.discount} <span className="text-xs text-slate-500">(min. ₹100)</span></td>
+                                        <td className="p-4">
+                                            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border whitespace-nowrap ${STATUS_STYLES[isToday ? 'Active' : 'Scheduled']}`}>
+                                                {isToday ? 'Active today' : `Every ${offer.day}`}
+                                            </span>
+                                        </td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div className="glass-panel overflow-hidden">
+                <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                        <thead>
+                            <tr className="bg-slate-800/50 border-b border-slate-700/50">
+                                <th className={headCell}>Festival code</th>
+                                <th className={headCell}>Discount</th>
+                                <th className={headCell}>Valid</th>
+                                <th className={headCell}>Status</th>
+                            </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800">
+                            {festivals.map(festival => (
+                                <tr key={festival.code}>
+                                    <td className="p-4">
+                                        <div className="font-mono font-semibold text-slate-100">{festival.code}</div>
+                                        <div className="text-sm text-slate-500">{festival.name}</div>
+                                    </td>
+                                    <td className="p-4 text-sm text-slate-200 whitespace-nowrap">{festival.discount}</td>
+                                    <td className="p-4 text-sm text-slate-300 whitespace-nowrap">
+                                        {festival.window
+                                            ? formatValidity({ startDate: festival.window[0], endDate: festival.window[1] })
+                                            : 'No future dates set'}
+                                    </td>
+                                    <td className="p-4">
+                                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border whitespace-nowrap ${FESTIVAL_STATUS_STYLES[festival.status]}`}>
+                                            {festival.status}
+                                        </span>
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+    );
 };
 
 const Coupons = () => {
@@ -272,6 +415,8 @@ const Coupons = () => {
                     </table>
                 </div>
             </div>
+
+            <BuiltInCoupons />
 
             {form && (
                 <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto bg-slate-950/70 backdrop-blur-sm p-4">
