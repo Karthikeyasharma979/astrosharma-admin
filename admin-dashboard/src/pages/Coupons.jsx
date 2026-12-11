@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import axios from '../utils/axios';
 import { Pause, Pencil, Play, Plus, Trash2, X } from 'lucide-react';
 import Toast from '../components/Toast';
-import { FESTIVAL_CODES, STANDING_CODES, WEEKDAY_CODES } from '../utils/builtInCoupons';
+import { FESTIVAL_CODES, STANDING_CODES, WEEKDAY_CODES, describeDiscount, withSetting } from '../utils/builtInCoupons';
 
 const EMPTY_FORM = {
     code: '',
@@ -70,23 +70,114 @@ const AliasList = ({ aliases }) => (
     aliases.length > 0 && <div className="text-xs text-slate-500 font-mono mt-0.5">also: {aliases.join(', ')}</div>
 );
 
-const BuiltInCoupons = () => {
+const DiscountCell = ({ offer }) => (
+    <td className="p-4 text-sm text-slate-200">
+        <div className={offer.discountType === 'dynamic_welcome' ? 'min-w-40' : 'whitespace-nowrap'}>{describeDiscount(offer)}</div>
+        {offer.minAmount > 0 && <div className="text-xs text-slate-500">Min. ₹{offer.minAmount}</div>}
+        {offer.isChanged && <div className="text-xs text-cyan-300">Changed in admin</div>}
+    </td>
+);
+
+const BuiltInCoupons = ({ showToast }) => {
+    const [settingsByKey, setSettingsByKey] = useState({});
+    const [settingsError, setSettingsError] = useState(false);
+    const [editing, setEditing] = useState(null); // the offer being edited
+    const [editForm, setEditForm] = useState(null);
+    const [editError, setEditError] = useState('');
+    const [saving, setSaving] = useState(false);
+
+    useEffect(() => {
+        axios.get('/admin/offer-settings')
+            .then(({ data }) => setSettingsByKey(Object.fromEntries(data.map(setting => [setting.key, setting]))))
+            .catch((error) => {
+                console.error('Failed to fetch offer settings', error);
+                setSettingsError(true);
+            });
+    }, []);
+
     const today = getIndiaToday();
     const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
+    const standing = STANDING_CODES.map(offer => withSetting(offer, settingsByKey));
+    const weekdays = WEEKDAY_CODES.map(offer => withSetting(offer, settingsByKey));
     const festivals = FESTIVAL_CODES
-        .map(festival => ({ ...festival, ...getFestivalStatus(festival.windows, today) }))
+        .map(offer => ({ ...withSetting(offer, settingsByKey), ...getFestivalStatus(offer.windows, today) }))
         .sort((a, b) => {
             const order = { Active: 0, Scheduled: 1, 'Needs dates': 2 };
             return order[a.status] - order[b.status] || (a.window?.[0] || '').localeCompare(b.window?.[0] || '');
         });
 
+    const openEdit = (offer) => {
+        setEditing(offer);
+        setEditError('');
+        setEditForm({
+            discountType: offer.discountType === 'dynamic_welcome' ? 'flat' : offer.discountType,
+            discountValue: String(offer.discountValue),
+            minAmount: String(offer.minAmount || '')
+        });
+    };
+
+    const closeEdit = () => {
+        setEditing(null);
+        setEditForm(null);
+    };
+
+    const saveEdit = async (e) => {
+        e.preventDefault();
+        setSaving(true);
+        setEditError('');
+        try {
+            const { data } = await axios.put(`/admin/offer-settings/${encodeURIComponent(editing.key)}`, editForm);
+            setSettingsByKey(prev => ({ ...prev, [data.key]: data }));
+            showToast(`${editing.code} now gives ${describeDiscount(data)}`);
+            closeEdit();
+        } catch (error) {
+            console.error('Failed to save offer', error);
+            setEditError(error.response?.data?.message || 'Could not save this offer. Please try again.');
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const resetEdit = async () => {
+        setSaving(true);
+        setEditError('');
+        try {
+            await axios.delete(`/admin/offer-settings/${encodeURIComponent(editing.key)}`);
+            setSettingsByKey(prev => {
+                const next = { ...prev };
+                delete next[editing.key];
+                return next;
+            });
+            showToast(`${editing.code} is back to its default discount`);
+            closeEdit();
+        } catch (error) {
+            console.error('Failed to reset offer', error);
+            setEditError(error.response?.data?.message || 'Could not reset this offer. Please try again.');
+        } finally {
+            setSaving(false);
+        }
+    };
+
     const headCell = 'p-4 font-medium text-sm text-slate-400';
+    const badge = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border whitespace-nowrap';
+    const editButton = (offer) => (
+        <button
+            onClick={() => openEdit(offer)}
+            disabled={settingsError}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-1.5 text-xs font-medium text-cyan-300 transition-colors hover:bg-cyan-500/20 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+        >
+            <Pencil size={14} />
+            Change
+        </button>
+    );
+    const defaultOffer = editing && [...STANDING_CODES, ...WEEKDAY_CODES, ...FESTIVAL_CODES].find(o => o.key === editing.key);
 
     return (
         <section className="space-y-4">
             <div>
                 <h2 className="text-xl font-bold text-slate-100 mb-1">Built into the website</h2>
-                <p className="text-sm text-slate-400">These codes are part of the website's own code, so they are shown here read-only. Changing them needs a website update.</p>
+                <p className="text-sm text-slate-400">The codes, who can use them and their dates are part of the website. You can change the discount and minimum order: the website and payments use the new amount right away.</p>
+                {settingsError && <p className="text-sm text-red-300 mt-2">Could not load the saved changes, so default amounts are shown and changing is turned off. Please refresh the page.</p>}
             </div>
 
             <div className="glass-panel overflow-hidden">
@@ -98,21 +189,21 @@ const BuiltInCoupons = () => {
                                 <th className={headCell}>Discount</th>
                                 <th className={headCell}>Who can use it</th>
                                 <th className={headCell}>Status</th>
+                                <th className={`${headCell} text-right`}>Actions</th>
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800">
-                            {STANDING_CODES.map(offer => (
-                                <tr key={offer.code}>
+                            {standing.map(offer => (
+                                <tr key={offer.key}>
                                     <td className="p-4">
                                         <div className="font-mono font-semibold text-slate-100">{offer.code}</div>
                                         <div className="text-sm text-slate-500">{offer.name}</div>
                                         <AliasList aliases={offer.aliases} />
                                     </td>
-                                    <td className="p-4 text-sm text-slate-200">{offer.discount}</td>
+                                    <DiscountCell offer={offer} />
                                     <td className="p-4 text-sm text-slate-300">{offer.rule}</td>
-                                    <td className="p-4">
-                                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border whitespace-nowrap ${STATUS_STYLES.Active}`}>Active</span>
-                                    </td>
+                                    <td className="p-4"><span className={`${badge} ${STATUS_STYLES.Active}`}>Active</span></td>
+                                    <td className="p-4 text-right">{editButton(offer)}</td>
                                 </tr>
                             ))}
                         </tbody>
@@ -129,11 +220,13 @@ const BuiltInCoupons = () => {
                                 <th className={headCell}>Day</th>
                                 <th className={headCell}>Discount</th>
                                 <th className={headCell}>Status</th>
+                                <th className={`${headCell} text-right`}>Actions</th>
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800">
-                            {WEEKDAY_CODES.map((offer, index) => {
+                            {weekdays.map((offer, index) => {
                                 const isToday = index === weekday;
+                                const followsStanding = offer.key.startsWith('standing:');
                                 return (
                                     <tr key={offer.day} className={isToday ? 'bg-emerald-500/5' : ''}>
                                         <td className="p-4">
@@ -141,11 +234,16 @@ const BuiltInCoupons = () => {
                                             <AliasList aliases={offer.aliases} />
                                         </td>
                                         <td className="p-4 text-sm text-slate-300">{offer.day}</td>
-                                        <td className="p-4 text-sm text-slate-200">{offer.discount} <span className="text-xs text-slate-500">(min. ₹100)</span></td>
+                                        <DiscountCell offer={offer} />
                                         <td className="p-4">
-                                            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border whitespace-nowrap ${STATUS_STYLES[isToday ? 'Active' : 'Scheduled']}`}>
+                                            <span className={`${badge} ${STATUS_STYLES[isToday ? 'Active' : 'Scheduled']}`}>
                                                 {isToday ? 'Active today' : `Every ${offer.day}`}
                                             </span>
+                                        </td>
+                                        <td className="p-4 text-right">
+                                            {followsStanding
+                                                ? <span className="text-xs text-slate-500">Same as {offer.code} above</span>
+                                                : editButton(offer)}
                                         </td>
                                     </tr>
                                 );
@@ -164,32 +262,138 @@ const BuiltInCoupons = () => {
                                 <th className={headCell}>Discount</th>
                                 <th className={headCell}>Valid</th>
                                 <th className={headCell}>Status</th>
+                                <th className={`${headCell} text-right`}>Actions</th>
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800">
-                            {festivals.map(festival => (
-                                <tr key={festival.code}>
+                            {festivals.map(offer => (
+                                <tr key={offer.key}>
                                     <td className="p-4">
-                                        <div className="font-mono font-semibold text-slate-100">{festival.code}</div>
-                                        <div className="text-sm text-slate-500">{festival.name}</div>
+                                        <div className="font-mono font-semibold text-slate-100">{offer.code}</div>
+                                        <div className="text-sm text-slate-500">{offer.name}</div>
                                     </td>
-                                    <td className="p-4 text-sm text-slate-200 whitespace-nowrap">{festival.discount}</td>
+                                    <DiscountCell offer={offer} />
                                     <td className="p-4 text-sm text-slate-300 whitespace-nowrap">
-                                        {festival.window
-                                            ? formatValidity({ startDate: festival.window[0], endDate: festival.window[1] })
+                                        {offer.window
+                                            ? formatValidity({ startDate: offer.window[0], endDate: offer.window[1] })
                                             : 'No future dates set'}
                                     </td>
                                     <td className="p-4">
-                                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border whitespace-nowrap ${FESTIVAL_STATUS_STYLES[festival.status]}`}>
-                                            {festival.status}
-                                        </span>
+                                        <span className={`${badge} ${FESTIVAL_STATUS_STYLES[offer.status]}`}>{offer.status}</span>
                                     </td>
+                                    <td className="p-4 text-right">{editButton(offer)}</td>
                                 </tr>
                             ))}
                         </tbody>
                     </table>
                 </div>
             </div>
+
+            {editing && editForm && (
+                <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto bg-slate-950/70 backdrop-blur-sm p-4">
+                    <form
+                        onSubmit={saveEdit}
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label={`Change ${editing.code}`}
+                        className="w-full max-w-md rounded-2xl border border-slate-700/70 bg-slate-900 p-6 shadow-2xl space-y-4"
+                    >
+                        <div className="flex items-center justify-between">
+                            <div>
+                                <h2 className="text-xl font-bold text-slate-100">Change {editing.code}</h2>
+                                <p className="text-sm text-slate-500">{editing.name || editing.day}</p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={closeEdit}
+                                aria-label="Close"
+                                className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-100 cursor-pointer"
+                            >
+                                <X size={18} />
+                            </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <label className="block">
+                                <span className="block text-sm font-medium text-slate-300 mb-1.5">Discount type</span>
+                                <select
+                                    value={editForm.discountType}
+                                    onChange={(e) => setEditForm(prev => ({ ...prev, discountType: e.target.value }))}
+                                    className="input-field w-full"
+                                >
+                                    <option value="percentage">Percentage (%)</option>
+                                    <option value="flat">Flat amount (₹)</option>
+                                </select>
+                            </label>
+                            <label className="block">
+                                <span className="block text-sm font-medium text-slate-300 mb-1.5">
+                                    {editForm.discountType === 'percentage' ? 'Discount (%)' : 'Discount (₹)'}
+                                </span>
+                                <input
+                                    required
+                                    autoFocus
+                                    type="number"
+                                    min="1"
+                                    max={editForm.discountType === 'percentage' ? 100 : undefined}
+                                    step="1"
+                                    value={editForm.discountValue}
+                                    onChange={(e) => setEditForm(prev => ({ ...prev, discountValue: e.target.value }))}
+                                    className="input-field w-full"
+                                />
+                            </label>
+                            <label className="block sm:col-span-2">
+                                <span className="block text-sm font-medium text-slate-300 mb-1.5">Minimum order ₹ (optional)</span>
+                                <input
+                                    type="number"
+                                    min="0"
+                                    step="1"
+                                    value={editForm.minAmount}
+                                    onChange={(e) => setEditForm(prev => ({ ...prev, minAmount: e.target.value }))}
+                                    className="input-field w-full"
+                                />
+                            </label>
+                        </div>
+
+                        <p className="text-xs text-slate-500">
+                            Default: {describeDiscount(defaultOffer)}{defaultOffer.minAmount > 0 ? `, min. ₹${defaultOffer.minAmount}` : ''}.
+                            Consultations cost ₹101, ₹201, ₹301 and ₹701. A customer never pays less than ₹21.
+                        </p>
+
+                        {editError && (
+                            <p role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-300">{editError}</p>
+                        )}
+
+                        <div className="flex items-center justify-between gap-3 pt-1">
+                            {editing.isChanged ? (
+                                <button
+                                    type="button"
+                                    onClick={resetEdit}
+                                    disabled={saving}
+                                    className="rounded-lg px-3 py-2 text-sm font-medium text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+                                >
+                                    Reset to default
+                                </button>
+                            ) : <span />}
+                            <div className="flex gap-3">
+                                <button
+                                    type="button"
+                                    onClick={closeEdit}
+                                    className="rounded-lg border border-slate-600/60 px-4 py-2 text-sm font-medium text-slate-300 transition-colors hover:bg-slate-800 cursor-pointer"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={saving}
+                                    className="rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 transition-colors hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+                                >
+                                    {saving ? 'Saving...' : 'Save'}
+                                </button>
+                            </div>
+                        </div>
+                    </form>
+                </div>
+            )}
         </section>
     );
 };
@@ -416,7 +620,7 @@ const Coupons = () => {
                 </div>
             </div>
 
-            <BuiltInCoupons />
+            <BuiltInCoupons showToast={showToast} />
 
             {form && (
                 <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto bg-slate-950/70 backdrop-blur-sm p-4">

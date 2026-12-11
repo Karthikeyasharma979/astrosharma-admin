@@ -17,6 +17,7 @@ const {
     updateCustomerProgressStep
 } = require('../controllers/adminController');
 const { getCoupons, createCoupon, updateCoupon, deleteCoupon } = require('../controllers/couponController');
+const { getOfferSettings, saveOfferSetting, resetOfferSetting } = require('../controllers/offerSettingController');
 const { protect } = require('../middlewares/authMiddleware');
 const { isValidObjectId } = require('../utils/requestUtils');
 
@@ -58,6 +59,11 @@ router.get('/coupons', protect, getCoupons);
 router.post('/coupons', protect, createCoupon);
 router.put('/coupons/:id', protect, updateCoupon);
 router.delete('/coupons/:id', protect, deleteCoupon);
+
+// Built-in website offers: discount changes
+router.get('/offer-settings', protect, getOfferSettings);
+router.put('/offer-settings/:key', protect, saveOfferSetting);
+router.delete('/offer-settings/:key', protect, resetOfferSetting);
 
 // Review Moderation Routes
 const reviewRoutes = require('./reviewRoutes');
